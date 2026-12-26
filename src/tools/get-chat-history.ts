@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ToolRegistry } from "../registry.js";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { JidSchema } from "../schemas.js";
-import { normalizeMessage, extractMessages } from "../util/normalize.js";
+import { fetchMessageWindow } from "../util/fetch-messages.js";
 
 const schema = {
   remoteJid: JidSchema,
@@ -20,7 +20,7 @@ const schema = {
     .min(0)
     .default(0)
     .optional()
-    .describe("Skip first N messages (default 0)."),
+    .describe("Skip the N newest messages (default 0). Page back with offset += limit until fewer than limit come back."),
 };
 
 export function registerGetChatHistory(server: ToolRegistry): void {
@@ -30,7 +30,7 @@ export function registerGetChatHistory(server: ToolRegistry): void {
       title: "Get Chat History",
       description:
         "Get chat history for a specific contact or group JID. " +
-        "Returns normalized { id, fromMe, remoteJid, timestamp, type, text, mediaKey?, quotedMessageId? } — raw payload dropped to prevent overflow.",
+        "Returns normalized { id, fromMe, remoteJid, pushName?, participant?, timestamp, type, text, fileName?, mediaKey?, quotedMessageId? }, newest first — raw payload dropped to prevent overflow.",
       inputSchema: schema,
     },
     async (args, { client }) => {
@@ -38,18 +38,7 @@ export function registerGetChatHistory(server: ToolRegistry): void {
         const limit = args.limit ?? 50;
         const offset = args.offset ?? 0;
 
-        const payload = {
-          where: { key: { remoteJid: args.remoteJid } },
-          limit,
-          offset,
-        };
-        const data = await client.post(`/chat/findMessages/${client.instanceName}`, payload);
-
-        const rawArr = extractMessages(data);
-
-        // Client-side offset/limit safety net
-        const sliced = rawArr.slice(offset, offset + limit);
-        const normalized = sliced.map((m) => normalizeMessage(m as Parameters<typeof normalizeMessage>[0]));
+        const normalized = await fetchMessageWindow(client, args.remoteJid, limit, offset);
 
         return {
           content: [{ type: "text" as const, text: JSON.stringify(normalized, null, 2) }],

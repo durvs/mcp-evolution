@@ -52,9 +52,9 @@ export function registerFindContacts(server: ToolRegistry): void {
         const limit = args.limit ?? 200;
         const offset = args.offset ?? 0;
 
-        const payload: Record<string, unknown> = args.where
-          ? { where: args.where, limit, offset }
-          : { limit, offset };
+        // Evolution v2 reads `offset` as the page size, so sending ours would truncate the list
+        // before the slice below. Fetch everything and page here.
+        const payload: Record<string, unknown> = args.where ? { where: args.where } : {};
 
         const raw = await client.post(`/chat/findContacts/${client.instanceName}`, payload);
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `find_messages` / `get_chat_history` were capped at the 50 newest messages of a chat, and any
+  `offset` returned an empty list. Evolution v2 reads `offset` as the page size and pages with
+  `page`; `limit` (up to 200) and `offset` now work as documented.
+- `find_contacts` with `offset` returned an empty list for the same reason.
+- Message `type` no longer reports envelope keys such as `messageContextInfo`.
+
+### Added
+
+- Messages include `pushName`, `participant` (who wrote in a group) and `fileName`.
+- `download_media` accepts `inline: true` to return the content (max 8 MB) instead of a path on
+  the server, which HTTP clients cannot read.
+
 ## 0.7.0
 
 ### Added

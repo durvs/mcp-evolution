@@ -5,7 +5,9 @@ interface RawMessage {
     id?: string;
     fromMe?: boolean;
     remoteJid?: string;
+    participant?: string;
   };
+  pushName?: string | null;
   messageTimestamp?: number;
   message?: {
     conversation?: string;
@@ -23,9 +25,14 @@ export interface NormalizedMessage {
   id: string;
   fromMe: boolean;
   remoteJid: string;
+  /** Sender display name — tells group members apart. */
+  pushName?: string;
+  /** Sender JID inside a group. */
+  participant?: string;
   timestamp: number;
   type: string;
   text: string | null;
+  fileName?: string;
   mediaKey?: string;
   quotedMessageId?: string;
 }
@@ -50,6 +57,9 @@ export function mimeToExt(mime: string): string {
   return map[mime] ?? (sub !== undefined && sub.length > 0 ? sub : "bin");
 }
 
+/** Envelope keys that sit beside the real content and must not be reported as the type. */
+const WRAPPER_KEYS = new Set(["contextInfo", "messageContextInfo", "senderKeyDistributionMessage", "mediaUrl", "base64"]);
+
 /** Normalize a raw Evolution message object to the compact, bounded shape. */
 export function normalizeMessage(raw: RawMessage): NormalizedMessage {
   const key = raw.key ?? {};
@@ -57,7 +67,8 @@ export function normalizeMessage(raw: RawMessage): NormalizedMessage {
 
   // Detect media types by checking which message type key exists
   const MEDIA_TYPES = new Set(["imageMessage", "videoMessage", "audioMessage", "documentMessage", "stickerMessage"]);
-  const type = Object.keys(msg).find((k) => k !== "contextInfo") ?? "unknown";
+  const keys = Object.keys(msg);
+  const type = keys.find((k) => !WRAPPER_KEYS.has(k) && msg[k] != null) ?? keys.find((k) => k !== "contextInfo") ?? "unknown";
   const isMedia = MEDIA_TYPES.has(type);
 
   // Extract text from whichever message field is present
@@ -81,6 +92,11 @@ export function normalizeMessage(raw: RawMessage): NormalizedMessage {
     type,
     text,
   };
+
+  if (raw.pushName) result.pushName = raw.pushName;
+  if (key.participant) result.participant = key.participant;
+  const fileName = (msgObj as { fileName?: string } | undefined)?.fileName;
+  if (fileName) result.fileName = fileName;
 
   // Only attach mediaKey when this is a media message — id doubles as download handle
   if (isMedia && key.id) result.mediaKey = key.id;

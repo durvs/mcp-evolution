@@ -2,10 +2,13 @@ import { z } from "zod";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ToolRegistry } from "../registry.js";
-import { McpError } from "@modelcontextprotocol/sdk/types.js";
+import { McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { mimeToExt } from "../util/normalize.js";
 
 const MEDIA_DIR = "/tmp/mcp-evolution-media";
+
+/** Inline content goes into the caller's context, so keep it bounded. */
+const MAX_INLINE_BYTES = 8 * 1024 * 1024;
 
 const schema = {
   message: z.object({
@@ -16,6 +19,13 @@ const schema = {
     }),
   }).describe("Message object containing the media"),
   convertToMp4: z.boolean().optional().describe("Convert audio to mp4 format (forwarded to Evolution)"),
+  inline: z
+    .boolean()
+    .optional()
+    .describe(
+      "Return the media itself as MCP content instead of writing it to disk (max 8 MB). " +
+        "Needed over HTTP, where the server's disk is not reachable by the caller."
+    ),
 };
 
 interface EvolutionMediaResponse {
@@ -23,6 +33,20 @@ interface EvolutionMediaResponse {
   mediaType?: string;
   mimetype?: string;
   [key: string]: unknown;
+}
+
+function inlineResult(base64: string, mimetype: string, size: number, messageId: string): CallToolResult {
+  if (size > MAX_INLINE_BYTES) {
+    return {
+      isError: true,
+      content: [{ type: "text", text: `Media has ${size} bytes; inline is limited to ${MAX_INLINE_BYTES}.` }],
+    };
+  }
+  const info = { type: "text" as const, text: JSON.stringify({ mimetype, size, messageId }, null, 2) };
+  if (mimetype.startsWith("image/")) return { content: [info, { type: "image", data: base64, mimeType: mimetype }] };
+  if (mimetype.startsWith("audio/")) return { content: [info, { type: "audio", data: base64, mimeType: mimetype }] };
+  const uri = `whatsapp-media://${encodeURIComponent(messageId)}`;
+  return { content: [info, { type: "resource", resource: { uri, mimeType: mimetype, blob: base64 } }] };
 }
 
 export function registerDownloadMedia(server: ToolRegistry): void {
@@ -34,7 +58,8 @@ export function registerDownloadMedia(server: ToolRegistry): void {
         "Download media from a WhatsApp message and write it to disk. " +
         "Returns { path, mimetype, size, messageId } — NOT raw base64 (prevents context overflow). " +
         "File is written to /tmp/mcp-evolution-media/<instance>-<messageId>.<ext>. " +
-        "Caller is responsible for cleanup (rm the file when done).",
+        "Caller is responsible for cleanup (rm the file when done). " +
+        "Pass inline=true to receive the content instead of a server-side path.",
       inputSchema: schema,
     },
     async (args, { client }) => {
@@ -56,15 +81,18 @@ export function registerDownloadMedia(server: ToolRegistry): void {
         }
 
         const mimetype = data.mimetype ?? data.mediaType ?? "application/octet-stream";
-        const ext = mimeToExt(mimetype);
         const messageId = args.message.key.id;
+        const buf = Buffer.from(base64, "base64");
+
+        if (args.inline) return inlineResult(base64, mimetype, buf.length, messageId);
+
+        const ext = mimeToExt(mimetype);
         const filename = `${client.instanceName}-${messageId}.${ext}`;
         const filePath = path.join(MEDIA_DIR, filename);
 
         // Ensure media dir exists (mode 0700 — only root/owner readable)
         await fs.mkdir(MEDIA_DIR, { recursive: true, mode: 0o700 });
 
-        const buf = Buffer.from(base64, "base64");
         await fs.writeFile(filePath, buf, { mode: 0o600 });
 
         const result = { path: filePath, mimetype, size: buf.length, messageId };
