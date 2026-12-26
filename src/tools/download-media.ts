@@ -3,7 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { ToolRegistry } from "../registry.js";
 import { McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { mimeToExt } from "../util/normalize.js";
+import type { InstanceClient } from "../evolution-client.js";
+import type { RecipientPolicy } from "../guards/recipients.js";
+import { GuardError } from "../errors.js";
+import { extractMessages, mimeToExt } from "../util/normalize.js";
 
 const MEDIA_DIR = "/tmp/mcp-evolution-media";
 
@@ -35,6 +38,21 @@ interface EvolutionMediaResponse {
   [key: string]: unknown;
 }
 
+/**
+ * Evolution resolves media by message id alone and ignores the remoteJid it receives, so the
+ * generic recipient guard (which only sees the caller's remoteJid) cannot protect this tool.
+ * Check the chat each stored message with that id really belongs to.
+ */
+async function assertMessageAllowed(client: InstanceClient, recipients: RecipientPolicy, id: string): Promise<void> {
+  const data = await client.post(`/chat/findMessages/${client.instanceName}`, { where: { key: { id } } });
+  const matches = (extractMessages(data) as { key?: { id?: string; remoteJid?: string } }[]).filter(
+    (m) => m.key?.id === id
+  );
+  if (matches.length === 0 || !matches.every((m) => recipients.isAllowed(m.key?.remoteJid))) {
+    throw new GuardError("Message not found in an allowed chat (EVOLUTION_ALLOWED_RECIPIENTS).");
+  }
+}
+
 function inlineResult(base64: string, mimetype: string, size: number, messageId: string): CallToolResult {
   if (size > MAX_INLINE_BYTES) {
     return {
@@ -62,8 +80,10 @@ export function registerDownloadMedia(server: ToolRegistry): void {
         "Pass inline=true to receive the content instead of a server-side path.",
       inputSchema: schema,
     },
-    async (args, { client }) => {
+    async (args, { client, recipients }) => {
       try {
+        if (recipients.restricted) await assertMessageAllowed(client, recipients, args.message.key.id);
+
         const payload: Record<string, unknown> = { message: args.message };
         if (args.convertToMp4 !== undefined) payload["convertToMp4"] = args.convertToMp4;
 

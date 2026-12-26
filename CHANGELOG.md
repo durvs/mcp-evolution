@@ -8,6 +8,8 @@
   `offset` returned an empty list. Evolution v2 reads `offset` as the page size and pages with
   `page`; `limit` (up to 200) and `offset` now work as documented.
 - `find_contacts` with `offset` returned an empty list for the same reason.
+- `download_media` honours `EVOLUTION_ALLOWED_RECIPIENTS`: Evolution looks media up by message id
+  only, so an allowed `remoteJid` could be paired with an id from a blocked chat.
 - Message `type` no longer reports envelope keys such as `messageContextInfo`.
 
 ### Added

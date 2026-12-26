@@ -4,6 +4,7 @@ import type { ToolContext, ToolRegistry } from "../src/registry.js";
 import { fetchMessageWindow } from "../src/util/fetch-messages.js";
 import { normalizeMessage } from "../src/util/normalize.js";
 import { registerDownloadMedia } from "../src/tools/download-media.js";
+import { parseRecipientList, RecipientPolicy } from "../src/guards/recipients.js";
 import { registerFindContacts } from "../src/tools/find-contacts.js";
 
 const JID = "120363000000000000@g.us";
@@ -92,7 +93,10 @@ describe("download_media inline", () => {
   const run = (mimetype: string, base64: string) =>
     handlerOf(registerDownloadMedia)(
       { message: { key: { remoteJid: JID, fromMe: false, id: "a1" } }, inline: true },
-      { client: { instanceName: "i", post: async () => ({ base64, mimetype }) } } as unknown as ToolContext
+      {
+        client: { instanceName: "i", post: async () => ({ base64, mimetype }) },
+        recipients: new RecipientPolicy(),
+      } as unknown as ToolContext
     );
 
   it.each([
@@ -109,6 +113,43 @@ describe("download_media inline", () => {
   it("refuses media above the inline limit", async () => {
     const out = await run("image/jpeg", Buffer.alloc(8 * 1024 * 1024 + 1).toString("base64"));
     expect(out.isError).toBe(true);
+  });
+});
+
+describe("download_media recipient allowlist", () => {
+  const OTHER = "120363999999999999@g.us";
+  const run = async (stored: unknown[], inline: boolean) => {
+    const post = vi.fn(async (path: string) =>
+      path.includes("findMessages")
+        ? { messages: { total: stored.length, records: stored } }
+        : { base64: "eA==", mimetype: "image/jpeg" }
+    );
+    const call = handlerOf(registerDownloadMedia)(
+      // The caller always claims the allowed chat.
+      { message: { key: { remoteJid: JID, fromMe: false, id: "a1" } }, inline },
+      {
+        client: { instanceName: "i", post },
+        recipients: new RecipientPolicy(parseRecipientList(JID, "TEST")),
+      } as unknown as ToolContext
+    );
+    return { call, post };
+  };
+  const row = (remoteJid: string) => ({ key: { id: "a1", remoteJid } });
+
+  it.each([
+    ["other chat, inline", [row(OTHER)], true],
+    ["other chat, disk", [row(OTHER)], false],
+    ["same id in both chats", [row(JID), row(OTHER)], true],
+    ["unknown id", [], true],
+  ])("refuses: %s", async (_name, stored, inline) => {
+    const { call, post } = await run(stored, inline);
+    await expect(call).rejects.toThrow(/not found in an allowed chat/);
+    expect(post.mock.calls.some(([p]) => p.includes("getBase64"))).toBe(false);
+  });
+
+  it("allows media stored in an allowed chat", async () => {
+    const { call } = await run([row(JID)], true);
+    expect((await call).content[1]).toMatchObject({ type: "image" });
   });
 });
 
